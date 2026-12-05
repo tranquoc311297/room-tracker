@@ -6,10 +6,16 @@ import {
   ValidationError,
 } from '@/lib/db/errors';
 import type { RoomTrackerRepository } from '@/lib/db/repository';
-import { findBookingConflicts } from '@/lib/domain/conflicts';
+import {
+  buildDuplicateCodeMessage,
+  buildOverlapConflictMessage,
+  findBookingConflicts,
+  findDuplicateBookingCode,
+} from '@/lib/domain/conflicts';
 import type {
   ActivityLogWithContext,
   Booking,
+  BookingSource,
   BookingWithRoom,
   CleaningStatus,
   CleaningTask,
@@ -20,6 +26,14 @@ import type {
   RoomChangeHistoryWithRooms,
 } from '@/lib/types';
 import type { BookingInput, RoomInput } from '@/lib/validation';
+
+function normalizeBooking<T extends Booking>(row: T): T {
+  return {
+    ...row,
+    booking_code: row.booking_code ?? null,
+    booking_source: (row.booking_source ?? 'EXTERNAL') as BookingSource,
+  };
+}
 
 function mapPostgresError(
   error: { code?: string; message?: string; details?: string } | null
@@ -38,6 +52,19 @@ function mapPostgresError(
     );
   }
   if (code === '23505') {
+    if (message.startsWith('DUPLICATE_CODE:')) {
+      const [bCode, guest, fromDate, toDate] = message
+        .replace('DUPLICATE_CODE:', '')
+        .split('|');
+      throw new ConflictError(
+        buildDuplicateCodeMessage({
+          booking_code: bCode || null,
+          guest_name: guest || 'Unknown guest',
+          check_in_date: fromDate || '',
+          check_out_date: toDate || '',
+        })
+      );
+    }
     throw new ConflictError('A record with this unique value already exists');
   }
   if (code === '23503') {
@@ -162,7 +189,7 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
 
     return ((data ?? []) as Array<Booking & { rooms: { room_number: string; room_type: string | null } }>).map(
       ({ rooms, ...booking }) => ({
-        ...booking,
+        ...normalizeBooking(booking),
         room_number: rooms.room_number,
         room_type: rooms.room_type,
       })
@@ -182,7 +209,7 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
       rooms: { room_number: string; room_type: string | null };
     };
     return {
-      ...booking,
+      ...normalizeBooking(booking),
       room_number: rooms.room_number,
       room_type: rooms.room_type,
     };
@@ -197,10 +224,22 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
       p_check_out_date: input.check_out_date,
       p_expected_arrival_time: input.expected_arrival_time ?? null,
       p_notes: input.notes ?? null,
+      p_booking_code: input.booking_code ?? null,
+      p_booking_source: input.booking_source,
     });
     if (error) {
+      if (error.code === '23505') {
+        const allActive = await this.listBookings({ includeCancelled: false });
+        const dup = findDuplicateBookingCode(allActive, input.booking_code);
+        if (dup) {
+          throw new ConflictError(buildDuplicateCodeMessage(dup), [dup]);
+        }
+      }
       if (error.code === '23P01') {
-        const roomBookings = await this.listBookings({ roomId: input.room_id });
+        const [roomBookings, room] = await Promise.all([
+          this.listBookings({ roomId: input.room_id }),
+          this.getRoom(input.room_id),
+        ]);
         const conflicts = findBookingConflicts(
           roomBookings,
           input.room_id,
@@ -208,13 +247,13 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
           input.check_out_date
         );
         throw new ConflictError(
-          'This room already has an overlapping active booking for the selected dates.',
+          buildOverlapConflictMessage(conflicts, room?.room_number),
           conflicts
         );
       }
       mapPostgresError(error);
     }
-    return data as Booking;
+    return normalizeBooking(data as Booking);
   }
 
   async updateBooking(id: string, input: BookingInput): Promise<Booking> {
@@ -227,10 +266,22 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
       p_check_out_date: input.check_out_date,
       p_expected_arrival_time: input.expected_arrival_time ?? null,
       p_notes: input.notes ?? null,
+      p_booking_code: input.booking_code ?? null,
+      p_booking_source: input.booking_source,
     });
     if (error) {
+      if (error.code === '23505') {
+        const allActive = await this.listBookings({ includeCancelled: false });
+        const dup = findDuplicateBookingCode(allActive, input.booking_code, id);
+        if (dup) {
+          throw new ConflictError(buildDuplicateCodeMessage(dup), [dup]);
+        }
+      }
       if (error.code === '23P01') {
-        const roomBookings = await this.listBookings({ roomId: input.room_id });
+        const [roomBookings, room] = await Promise.all([
+          this.listBookings({ roomId: input.room_id }),
+          this.getRoom(input.room_id),
+        ]);
         const conflicts = findBookingConflicts(
           roomBookings,
           input.room_id,
@@ -239,13 +290,13 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
           id
         );
         throw new ConflictError(
-          'This room already has an overlapping active booking for the selected dates.',
+          buildOverlapConflictMessage(conflicts, room?.room_number),
           conflicts
         );
       }
       mapPostgresError(error);
     }
-    return data as Booking;
+    return normalizeBooking(data as Booking);
   }
 
   async cancelBooking(id: string, reason: string | null): Promise<Booking> {
@@ -307,8 +358,11 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
     });
     if (error) {
       if (error.code === '23P01') {
-        const existing = await this.getBooking(bookingId);
-        const roomBookings = await this.listBookings({ roomId: newRoomId });
+        const [existing, roomBookings, targetRoom] = await Promise.all([
+          this.getBooking(bookingId),
+          this.listBookings({ roomId: newRoomId }),
+          this.getRoom(newRoomId),
+        ]);
         const conflicts = existing
           ? findBookingConflicts(
               roomBookings,
@@ -319,7 +373,7 @@ export class SupabaseRoomTrackerRepository implements RoomTrackerRepository {
             )
           : [];
         throw new ConflictError(
-          'Target room already has an overlapping booking for these dates.',
+          buildOverlapConflictMessage(conflicts, targetRoom?.room_number),
           conflicts
         );
       }

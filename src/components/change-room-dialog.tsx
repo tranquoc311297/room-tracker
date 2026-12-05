@@ -239,8 +239,11 @@ function ChangeRoomBody({
             <AlertTitle>Date Conflict</AlertTitle>
             <AlertDescription>
               Room {targetRoom?.room_number} already has{' '}
-              {targetConflicts[0].guest_name} (
-              {formatGermanDate(targetConflicts[0].check_in_date)} –{' '}
+              {targetConflicts[0].booking_code
+                ? `Booking #${targetConflicts[0].booking_code} — `
+                : ''}
+              <strong>{targetConflicts[0].guest_name}</strong> (from{' '}
+              {formatGermanDate(targetConflicts[0].check_in_date)} to{' '}
               {formatGermanDate(targetConflicts[0].check_out_date)}).
             </AlertDescription>
           </Alert>

@@ -6,12 +6,18 @@ import {
   ValidationError,
 } from '@/lib/db/errors';
 import type { RoomTrackerRepository } from '@/lib/db/repository';
-import { findBookingConflicts } from '@/lib/domain/conflicts';
+import {
+  buildDuplicateCodeMessage,
+  buildOverlapConflictMessage,
+  findBookingConflicts,
+  findDuplicateBookingCode,
+} from '@/lib/domain/conflicts';
 import type {
   ActivityActionType,
   ActivityEntityType,
   ActivityLogWithContext,
   Booking,
+  BookingSource,
   BookingWithRoom,
   CleaningStatus,
   CleaningTask,
@@ -37,6 +43,10 @@ function mapRoomRow(row: Record<string, unknown>): Room {
 function mapBookingRow(row: Record<string, unknown>): Booking {
   return {
     id: String(row.id),
+    booking_code: row.booking_code ? String(row.booking_code) : null,
+    booking_source: (row.booking_source
+      ? String(row.booking_source)
+      : 'EXTERNAL') as BookingSource,
     guest_name: String(row.guest_name),
     room_id: String(row.room_id),
     guest_count: Number(row.guest_count),
@@ -101,6 +111,9 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
 
       create table if not exists bookings (
         id text primary key,
+        booking_code text,
+        booking_source text not null default 'EXTERNAL'
+          check (booking_source in ('BOOKING_COM', 'WEB', 'EXTERNAL')),
         guest_name text not null,
         room_id text not null references rooms(id) on delete restrict,
         guest_count integer not null check (guest_count >= 1),
@@ -154,6 +167,22 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
         reason text,
         created_at text not null
       );
+    `);
+
+    const cols = this.db.prepare('pragma table_info(bookings)').all();
+    const colNames = new Set(cols.map((c) => String(c.name)));
+    if (!colNames.has('booking_code')) {
+      this.db.exec('alter table bookings add column booking_code text;');
+    }
+    if (!colNames.has('booking_source')) {
+      this.db.exec(
+        "alter table bookings add column booking_source text not null default 'EXTERNAL';"
+      );
+    }
+    this.db.exec(`
+      create unique index if not exists idx_bookings_unique_code
+        on bookings (lower(trim(booking_code)))
+        where booking_code is not null and is_cancelled = 0;
     `);
   }
 
@@ -350,6 +379,29 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       if (!roomRow) throw new NotFoundError('Selected room not found');
       const room = mapRoomRow(roomRow);
 
+      if (input.booking_code) {
+        const allActive = this.db
+          .prepare(
+            `select b.*, r.room_number
+             from bookings b
+             inner join rooms r on r.id = b.room_id
+             where b.is_cancelled = 0`
+          )
+          .all();
+        const mapped = allActive.map((r) => ({
+          ...mapBookingRow(r),
+          room_number: String(r.room_number),
+        }));
+        const dup = findDuplicateBookingCode(mapped, input.booking_code);
+        if (dup) {
+          const dupWithRoom = mapped.find((m) => m.id === dup.id) ?? dup;
+          throw new ConflictError(
+            buildDuplicateCodeMessage(dupWithRoom),
+            [dupWithRoom]
+          );
+        }
+      }
+
       const roomBookings = this.db
         .prepare('select * from bookings where room_id = ?')
         .all(input.room_id)
@@ -362,8 +414,8 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       );
       if (conflicts.length > 0) {
         throw new ConflictError(
-          'This room already has an overlapping active booking for the selected dates.',
-          conflicts
+          buildOverlapConflictMessage(conflicts, room.room_number),
+          conflicts.map((c) => ({ ...c, room_number: room.room_number }))
         );
       }
 
@@ -372,13 +424,15 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       this.db
         .prepare(
           `insert into bookings (
-            id, guest_name, room_id, guest_count, check_in_date, check_out_date,
+            id, booking_code, booking_source, guest_name, room_id, guest_count, check_in_date, check_out_date,
             expected_arrival_time, actual_check_in_at, actual_check_out_at,
             guest_status, is_cancelled, cancelled_at, notes, created_at, updated_at
-          ) values (?, ?, ?, ?, ?, ?, ?, null, null, 'EXPECTED', 0, null, ?, ?, ?)`
+          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, 'EXPECTED', 0, null, ?, ?, ?)`
         )
         .run(
           id,
+          input.booking_code ?? null,
+          input.booking_source,
           input.guest_name,
           input.room_id,
           input.guest_count,
@@ -396,7 +450,7 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
         entityId: id,
         roomId: room.id,
         bookingId: id,
-        newValue: `Room ${room.room_number} · ${input.guest_name} (${input.check_in_date} – ${input.check_out_date})`,
+        newValue: `Room ${room.room_number} · ${input.guest_name}${input.booking_code ? ` #${input.booking_code}` : ''} [${input.booking_source}] (${input.check_in_date} – ${input.check_out_date})`,
         createdAt: now,
       });
 
@@ -421,6 +475,29 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       if (!roomRow) throw new NotFoundError('Selected room not found');
       const room = mapRoomRow(roomRow);
 
+      if (!existing.is_cancelled && input.booking_code) {
+        const allActive = this.db
+          .prepare(
+            `select b.*, r.room_number
+             from bookings b
+             inner join rooms r on r.id = b.room_id
+             where b.is_cancelled = 0`
+          )
+          .all();
+        const mapped = allActive.map((r) => ({
+          ...mapBookingRow(r),
+          room_number: String(r.room_number),
+        }));
+        const dup = findDuplicateBookingCode(mapped, input.booking_code, id);
+        if (dup) {
+          const dupWithRoom = mapped.find((m) => m.id === dup.id) ?? dup;
+          throw new ConflictError(
+            buildDuplicateCodeMessage(dupWithRoom),
+            [dupWithRoom]
+          );
+        }
+      }
+
       if (!existing.is_cancelled) {
         const roomBookings = this.db
           .prepare('select * from bookings where room_id = ?')
@@ -435,8 +512,8 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
         );
         if (conflicts.length > 0) {
           throw new ConflictError(
-            'This room already has an overlapping active booking for the selected dates.',
-            conflicts
+            buildOverlapConflictMessage(conflicts, room.room_number),
+            conflicts.map((c) => ({ ...c, room_number: room.room_number }))
           );
         }
       }
@@ -445,11 +522,13 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       this.db
         .prepare(
           `update bookings set
-            guest_name = ?, room_id = ?, guest_count = ?, check_in_date = ?,
+            booking_code = ?, booking_source = ?, guest_name = ?, room_id = ?, guest_count = ?, check_in_date = ?,
             check_out_date = ?, expected_arrival_time = ?, notes = ?, updated_at = ?
           where id = ?`
         )
         .run(
+          input.booking_code ?? null,
+          input.booking_source,
           input.guest_name,
           input.room_id,
           input.guest_count,
@@ -703,8 +782,8 @@ export class SqliteRoomTrackerRepository implements RoomTrackerRepository {
       );
       if (conflicts.length > 0) {
         throw new ConflictError(
-          'Target room already has an overlapping booking for these dates.',
-          conflicts
+          buildOverlapConflictMessage(conflicts, newRoom.room_number),
+          conflicts.map((c) => ({ ...c, room_number: newRoom.room_number }))
         );
       }
 

@@ -27,6 +27,11 @@ export type RoomInput = z.infer<typeof roomInputSchema>;
 
 export const bookingInputSchema = z
   .object({
+    booking_code: optionalTrimmed(60),
+    booking_source: z
+      .enum(['BOOKING_COM', 'WEB', 'EXTERNAL'])
+      .optional()
+      .default('EXTERNAL'),
     guest_name: z
       .string()
       .trim()

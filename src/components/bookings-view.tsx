@@ -13,7 +13,11 @@ import {
 import { BookingDetailDialog } from '@/components/booking-detail-dialog';
 import { BookingFormDialog } from '@/components/booking-form-dialog';
 import { ChangeRoomDialog } from '@/components/change-room-dialog';
-import { GuestStatusBadge } from '@/components/status-badges';
+import {
+  BookingCodeBadge,
+  BookingSourceBadge,
+  GuestStatusBadge,
+} from '@/components/status-badges';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -110,7 +114,8 @@ export function BookingsView({
       if (q) {
         const matchesQuery =
           b.guest_name.toLowerCase().includes(q) ||
-          b.room_number.toLowerCase().includes(q);
+          b.room_number.toLowerCase().includes(q) ||
+          (b.booking_code?.toLowerCase().includes(q) ?? false);
         if (!matchesQuery) return false;
       }
 
@@ -182,7 +187,7 @@ export function BookingsView({
       <div className="relative">
         <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-neutral-400" />
         <Input
-          placeholder="Search by guest name or room number..."
+          placeholder="Search by guest name, room number, or booking code..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="h-10 bg-white pl-9"
@@ -275,6 +280,8 @@ export function BookingsView({
                             <span className="text-base font-bold text-neutral-900">
                               {b.guest_name}
                             </span>
+                            <BookingSourceBadge source={b.booking_source} />
+                            <BookingCodeBadge code={b.booking_code} />
                             <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs font-semibold text-neutral-800">
                               Room {b.room_number}
                             </span>

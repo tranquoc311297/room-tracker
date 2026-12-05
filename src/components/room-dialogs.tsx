@@ -17,6 +17,8 @@ import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  BookingCodeBadge,
+  BookingSourceBadge,
   CleaningStatusBadge,
   GuestStatusBadge,
 } from '@/components/status-badges';
@@ -358,8 +360,10 @@ function RoomDetailBody({
                     className="flex items-center justify-between rounded-lg border border-neutral-200 p-2.5 text-xs"
                   >
                     <div>
-                      <div className="font-medium text-neutral-900">
-                        {b.guest_name}
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium text-neutral-900">
+                        <span>{b.guest_name}</span>
+                        <BookingSourceBadge source={b.booking_source} />
+                        <BookingCodeBadge code={b.booking_code} />
                       </div>
                       <div className="text-neutral-500">
                         {formatGermanDate(b.check_in_date)} –{' '}

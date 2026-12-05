@@ -1,5 +1,16 @@
 export type GuestStatus = 'EXPECTED' | 'CHECKED_IN' | 'CHECKED_OUT' | 'NO_SHOW';
 
+export type BookingSource = 'BOOKING_COM' | 'WEB' | 'EXTERNAL';
+
+export const BOOKING_SOURCE_OPTIONS: ReadonlyArray<{
+  value: BookingSource;
+  label: string;
+}> = [
+  { value: 'BOOKING_COM', label: 'Booking.com' },
+  { value: 'WEB', label: 'Web' },
+  { value: 'EXTERNAL', label: 'External' },
+];
+
 export type CleaningStatus = 'NOT_CLEANED' | 'CLEANED';
 
 export const ROOM_CHANGE_REASONS = [
@@ -34,6 +45,8 @@ export interface Room {
 
 export interface Booking {
   id: string;
+  booking_code: string | null;
+  booking_source: BookingSource;
   guest_name: string;
   room_id: string;
   guest_count: number;

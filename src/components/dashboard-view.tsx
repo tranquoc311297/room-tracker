@@ -20,6 +20,8 @@ import { BookingDetailDialog } from '@/components/booking-detail-dialog';
 import { BookingFormDialog } from '@/components/booking-form-dialog';
 import { ChangeRoomDialog } from '@/components/change-room-dialog';
 import {
+  BookingCodeBadge,
+  BookingSourceBadge,
   CleaningStatusBadge,
   GuestStatusBadge,
   PriorityBadge,
@@ -323,8 +325,10 @@ export function DashboardView({
                         </span>
                         <GuestStatusBadge status={item.outgoingBooking.guest_status} />
                       </div>
-                      <div className="mt-1 font-semibold text-neutral-900">
-                        {item.outgoingBooking.guest_name}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 font-semibold text-neutral-900">
+                        <span>{item.outgoingBooking.guest_name}</span>
+                        <BookingSourceBadge source={item.outgoingBooking.booking_source} />
+                        <BookingCodeBadge code={item.outgoingBooking.booking_code} />
                       </div>
                       <div className="mt-0.5 text-xs text-neutral-600">
                         Checkout: {formatGermanDate(item.outgoingBooking.check_out_date)}
@@ -341,8 +345,10 @@ export function DashboardView({
                         </span>
                         <GuestStatusBadge status={item.incomingBooking.guest_status} />
                       </div>
-                      <div className="mt-1 font-semibold text-neutral-900">
-                        {item.incomingBooking.guest_name}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 font-semibold text-neutral-900">
+                        <span>{item.incomingBooking.guest_name}</span>
+                        <BookingSourceBadge source={item.incomingBooking.booking_source} />
+                        <BookingCodeBadge code={item.incomingBooking.booking_code} />
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-xs text-neutral-600">
                         <span className="inline-flex items-center gap-1">
@@ -467,7 +473,9 @@ export function DashboardView({
                     {item.incomingBooking && (
                       <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-900">
                         Incoming guest today:{' '}
-                        <strong>{item.incomingBooking.guest_name}</strong> · Expected
+                        <strong>{item.incomingBooking.guest_name}</strong>{' '}
+                        <BookingSourceBadge source={item.incomingBooking.booking_source} className="ml-1" />{' '}
+                        <BookingCodeBadge code={item.incomingBooking.booking_code} className="ml-1" /> · Expected
                         arrival:{' '}
                         <strong>
                           {item.incomingBooking.expected_arrival_time ?? 'Not specified'}
@@ -537,10 +545,12 @@ export function DashboardView({
                     <GuestStatusBadge status={item.booking.guest_status} />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral-700">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-neutral-700">
                     <span className="font-semibold text-neutral-900">
                       {item.booking.guest_name}
                     </span>
+                    <BookingSourceBadge source={item.booking.booking_source} />
+                    <BookingCodeBadge code={item.booking.booking_code} />
                     <span className="inline-flex items-center gap-1 text-neutral-600">
                       <Users className="size-3.5" />
                       {item.booking.guest_count}{' '}
@@ -623,10 +633,12 @@ export function DashboardView({
                     <GuestStatusBadge status={item.booking.guest_status} />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral-700">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-neutral-700">
                     <span className="font-semibold text-neutral-900">
                       {item.booking.guest_name}
                     </span>
+                    <BookingSourceBadge source={item.booking.booking_source} />
+                    <BookingCodeBadge code={item.booking.booking_code} />
                     <span>
                       Checkout: {formatGermanDate(item.booking.check_out_date)}
                       {item.booking.actual_check_out_at
@@ -693,8 +705,10 @@ export function DashboardView({
                     <GuestStatusBadge status={item.booking.guest_status} />
                   </div>
 
-                  <div className="text-sm font-semibold text-neutral-900">
-                    {item.booking.guest_name}
+                  <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold text-neutral-900">
+                    <span>{item.booking.guest_name}</span>
+                    <BookingSourceBadge source={item.booking.booking_source} />
+                    <BookingCodeBadge code={item.booking.booking_code} />
                   </div>
 
                   <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-neutral-600">

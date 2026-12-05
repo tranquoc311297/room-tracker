@@ -20,6 +20,9 @@ const nextBin = path.join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 
 const server = spawn(process.execPath, [nextBin, 'start', '-p', String(PORT), '-H', '127.0.0.1'], {
   env: {
     ...process.env,
+    NEXT_PUBLIC_SUPABASE_URL: '',
+    SUPABASE_URL: '',
+    SUPABASE_SERVICE_ROLE_KEY: '',
     ROOM_TRACKER_LOCAL_DB_PATH: TEMP_DB,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -78,10 +81,12 @@ try {
   });
   assert.equal(r105.status, 201);
 
-  // 3. Create bookings & validate conflict rejection
+  // 3. Create bookings & validate duplicate code + date overlap rejection
   const b101 = await jsonReq('/api/bookings', {
     method: 'POST',
     body: JSON.stringify({
+      booking_code: 'LDG-9001',
+      booking_source: 'BOOKING_COM',
       guest_name: 'Anna Weber',
       room_id: r101.data.room.id,
       guest_count: 1,
@@ -92,10 +97,32 @@ try {
   });
   assert.equal(b101.status, 201);
   assert.equal(b101.data.booking.guest_status, 'EXPECTED');
+  assert.equal(b101.data.booking.booking_code, 'LDG-9001');
+  assert.equal(b101.data.booking.booking_source, 'BOOKING_COM');
+
+  const dupCode = await jsonReq('/api/bookings', {
+    method: 'POST',
+    body: JSON.stringify({
+      booking_code: 'LDG-9001',
+      booking_source: 'WEB',
+      guest_name: 'Duplicate Code Guest',
+      room_id: r102.data.room.id,
+      guest_count: 1,
+      check_in_date: '2026-12-10',
+      check_out_date: '2026-12-12',
+    }),
+  });
+  assert.equal(dupCode.status, 409);
+  assert.equal(dupCode.data.code, 'BOOKING_CONFLICT');
+  assert.ok(dupCode.data.error.includes('LDG-9001'));
+  assert.ok(dupCode.data.error.includes('Anna Weber'));
+  assert.ok(dupCode.data.error.includes('04.12.2026'));
 
   const conflict = await jsonReq('/api/bookings', {
     method: 'POST',
     body: JSON.stringify({
+      booking_code: 'WEB-9002',
+      booking_source: 'WEB',
       guest_name: 'Max Bauer',
       room_id: r101.data.room.id,
       guest_count: 1,
@@ -105,6 +132,9 @@ try {
   });
   assert.equal(conflict.status, 409);
   assert.equal(conflict.data.code, 'BOOKING_CONFLICT');
+  assert.ok(conflict.data.error.includes('LDG-9001'));
+  assert.ok(conflict.data.error.includes('Anna Weber'));
+  assert.ok(conflict.data.error.includes('04.12.2026'));
 
   // Same-day turnover in Room 102
   const b102Out = await jsonReq('/api/bookings', {

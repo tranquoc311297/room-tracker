@@ -18,6 +18,9 @@ create index if not exists idx_rooms_room_number on public.rooms (room_number);
 -- 2. Bookings (Minimal guest data: guest_name only)
 create table if not exists public.bookings (
   id uuid primary key default gen_random_uuid(),
+  booking_code text,
+  booking_source text not null default 'EXTERNAL'
+    check (booking_source in ('BOOKING_COM', 'WEB', 'EXTERNAL')),
   guest_name text not null check (char_length(trim(guest_name)) > 0),
   room_id uuid not null references public.rooms(id) on delete restrict,
   guest_count integer not null default 1 check (guest_count >= 1),
@@ -46,6 +49,10 @@ create index if not exists idx_bookings_room_dates
 create index if not exists idx_bookings_dates
   on public.bookings (check_in_date, check_out_date)
   where is_cancelled = false;
+
+create unique index if not exists idx_bookings_unique_code
+  on public.bookings (lower(trim(booking_code)))
+  where booking_code is not null and is_cancelled = false;
 
 -- 3. Cleaning Tasks (Independent of booking/room status, persisted across days)
 create table if not exists public.cleaning_tasks (
@@ -137,7 +144,7 @@ create trigger trg_bookings_updated_at
 -- Atomic RPC Functions (run inside single PostgreSQL transaction)
 -- =====================================================================
 
--- Create Booking with overlap check + activity log
+-- Create Booking with duplicate code + overlap check + activity log
 create or replace function public.rpc_create_booking(
   p_guest_name text,
   p_room_id uuid,
@@ -145,7 +152,9 @@ create or replace function public.rpc_create_booking(
   p_check_in_date date,
   p_check_out_date date,
   p_expected_arrival_time text default null,
-  p_notes text default null
+  p_notes text default null,
+  p_booking_code text default null,
+  p_booking_source text default 'EXTERNAL'
 )
 returns public.bookings
 language plpgsql
@@ -155,14 +164,38 @@ declare
   v_room public.rooms;
   v_conflict public.bookings;
   v_booking public.bookings;
+  v_code text;
+  v_source text;
 begin
   if p_check_out_date <= p_check_in_date then
     raise exception 'Check-out date must be later than check-in date' using errcode = '22023';
   end if;
 
+  v_code := nullif(trim(coalesce(p_booking_code, '')), '');
+  v_source := coalesce(nullif(trim(coalesce(p_booking_source, '')), ''), 'EXTERNAL');
+
+  if v_source not in ('BOOKING_COM', 'WEB', 'EXTERNAL') then
+    raise exception 'Invalid booking source' using errcode = '22023';
+  end if;
+
   select * into v_room from public.rooms where id = p_room_id for update;
   if not found then
     raise exception 'Room not found' using errcode = 'P0002';
+  end if;
+
+  if v_code is not null then
+    select * into v_conflict
+    from public.bookings
+    where booking_code is not null
+      and lower(trim(booking_code)) = lower(v_code)
+      and is_cancelled = false
+    limit 1;
+
+    if found then
+      raise exception 'DUPLICATE_CODE:%|%|%|%',
+        v_conflict.booking_code, v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
+        using errcode = '23505';
+    end if;
   end if;
 
   select * into v_conflict
@@ -175,7 +208,8 @@ begin
   limit 1;
 
   if found then
-    raise exception 'BOOKING_CONFLICT:% (% to %)', v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
+    raise exception 'BOOKING_CONFLICT:%|%|%|%',
+      coalesce(v_conflict.booking_code, ''), v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
       using errcode = '23P01';
   end if;
 
@@ -187,7 +221,9 @@ begin
     check_out_date,
     expected_arrival_time,
     guest_status,
-    notes
+    notes,
+    booking_code,
+    booking_source
   ) values (
     trim(p_guest_name),
     p_room_id,
@@ -196,7 +232,9 @@ begin
     p_check_out_date,
     nullif(trim(coalesce(p_expected_arrival_time, '')), ''),
     'EXPECTED',
-    nullif(trim(coalesce(p_notes, '')), '')
+    nullif(trim(coalesce(p_notes, '')), ''),
+    v_code,
+    v_source
   )
   returning * into v_booking;
 
@@ -208,14 +246,22 @@ begin
     v_booking.id,
     v_room.id,
     v_booking.id,
-    format('Room %s · %s (%s – %s)', v_room.room_number, v_booking.guest_name, v_booking.check_in_date, v_booking.check_out_date)
+    format(
+      'Room %s · %s%s [%s] (%s – %s)',
+      v_room.room_number,
+      v_booking.guest_name,
+      case when v_booking.booking_code is not null then format(' #%s', v_booking.booking_code) else '' end,
+      v_booking.booking_source,
+      v_booking.check_in_date,
+      v_booking.check_out_date
+    )
   );
 
   return v_booking;
 end;
 $$;
 
--- Update Booking with overlap check + activity log
+-- Update Booking with duplicate code + overlap check + activity log
 create or replace function public.rpc_update_booking(
   p_booking_id uuid,
   p_guest_name text,
@@ -224,7 +270,9 @@ create or replace function public.rpc_update_booking(
   p_check_in_date date,
   p_check_out_date date,
   p_expected_arrival_time text default null,
-  p_notes text default null
+  p_notes text default null,
+  p_booking_code text default null,
+  p_booking_source text default 'EXTERNAL'
 )
 returns public.bookings
 language plpgsql
@@ -235,9 +283,18 @@ declare
   v_room public.rooms;
   v_conflict public.bookings;
   v_updated public.bookings;
+  v_code text;
+  v_source text;
 begin
   if p_check_out_date <= p_check_in_date then
     raise exception 'Check-out date must be later than check-in date' using errcode = '22023';
+  end if;
+
+  v_code := nullif(trim(coalesce(p_booking_code, '')), '');
+  v_source := coalesce(nullif(trim(coalesce(p_booking_source, '')), ''), 'EXTERNAL');
+
+  if v_source not in ('BOOKING_COM', 'WEB', 'EXTERNAL') then
+    raise exception 'Invalid booking source' using errcode = '22023';
   end if;
 
   select * into v_existing from public.bookings where id = p_booking_id for update;
@@ -248,6 +305,22 @@ begin
   select * into v_room from public.rooms where id = p_room_id for update;
   if not found then
     raise exception 'Room not found' using errcode = 'P0002';
+  end if;
+
+  if v_existing.is_cancelled = false and v_code is not null then
+    select * into v_conflict
+    from public.bookings
+    where id <> p_booking_id
+      and booking_code is not null
+      and lower(trim(booking_code)) = lower(v_code)
+      and is_cancelled = false
+    limit 1;
+
+    if found then
+      raise exception 'DUPLICATE_CODE:%|%|%|%',
+        v_conflict.booking_code, v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
+        using errcode = '23505';
+    end if;
   end if;
 
   if v_existing.is_cancelled = false then
@@ -262,7 +335,8 @@ begin
     limit 1;
 
     if found then
-      raise exception 'BOOKING_CONFLICT:% (% to %)', v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
+      raise exception 'BOOKING_CONFLICT:%|%|%|%',
+        coalesce(v_conflict.booking_code, ''), v_conflict.guest_name, v_conflict.check_in_date, v_conflict.check_out_date
         using errcode = '23P01';
     end if;
   end if;
@@ -275,7 +349,9 @@ begin
     check_in_date = p_check_in_date,
     check_out_date = p_check_out_date,
     expected_arrival_time = nullif(trim(coalesce(p_expected_arrival_time, '')), ''),
-    notes = nullif(trim(coalesce(p_notes, '')), '')
+    notes = nullif(trim(coalesce(p_notes, '')), ''),
+    booking_code = v_code,
+    booking_source = v_source
   where id = p_booking_id
   returning * into v_updated;
 
@@ -288,7 +364,15 @@ begin
     v_room.id,
     v_updated.id,
     format('%s (%s – %s)', v_existing.guest_name, v_existing.check_in_date, v_existing.check_out_date),
-    format('Room %s · %s (%s – %s)', v_room.room_number, v_updated.guest_name, v_updated.check_in_date, v_updated.check_out_date)
+    format(
+      'Room %s · %s%s [%s] (%s – %s)',
+      v_room.room_number,
+      v_updated.guest_name,
+      case when v_updated.booking_code is not null then format(' #%s', v_updated.booking_code) else '' end,
+      v_updated.booking_source,
+      v_updated.check_in_date,
+      v_updated.check_out_date
+    )
   );
 
   return v_updated;

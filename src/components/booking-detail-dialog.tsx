@@ -36,6 +36,8 @@ import {
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import {
+  BookingCodeBadge,
+  BookingSourceBadge,
   CleaningStatusBadge,
   GuestStatusBadge,
 } from '@/components/status-badges';
@@ -236,9 +238,13 @@ function BookingDetailBody({
       {booking && data && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
-            <div>
-              <div className="text-base font-semibold text-neutral-900">
-                {booking.guest_name}
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-base font-semibold text-neutral-900">
+                  {booking.guest_name}
+                </span>
+                <BookingSourceBadge source={booking.booking_source} />
+                <BookingCodeBadge code={booking.booking_code} />
               </div>
               <div className="text-sm text-neutral-600">
                 Room {booking.room_number}
